@@ -72,40 +72,43 @@ def download_isic2019(raw_dir: str) -> None:
     print("  This may take 15-30 minutes depending on connection speed.")
     print("")
 
-    # ── Method 1: Kaggle CLI (best progress output) ──────────────────
+    # ── Try Kaggle CLI first, then Python API ──────────────────────
+    downloaded = False
+
+    # Method 1: Kaggle CLI (shows progress natively)
     try:
         print("[1/2] Downloading dataset via Kaggle CLI...")
         print("─" * 50)
         
         result = subprocess.run(
             [
-                sys.executable, "-m", "kaggle",
-                "datasets", "download",
+                "kaggle", "datasets", "download",
                 "-d", "andrewmvd/isic-2019",
                 "-p", str(raw_path),
                 "--force",
             ],
-            capture_output=False,  # Show output directly to terminal
-            text=True,
             timeout=7200,  # 2 hour timeout
         )
         
-        if result.returncode != 0:
-            raise RuntimeError(f"Kaggle CLI returned exit code {result.returncode}")
-        
-        print("─" * 50)
-        print("[INFO] Download complete!")
+        if result.returncode == 0:
+            print("─" * 50)
+            print("[INFO] Download complete!")
+            downloaded = True
+        else:
+            raise RuntimeError(f"Exit code {result.returncode}")
 
-    except FileNotFoundError:
-        # Kaggle CLI not found — try Python API with manual progress
-        print("[WARN] Kaggle CLI not in PATH. Trying Python API...")
+    except (FileNotFoundError, RuntimeError, subprocess.TimeoutExpired) as e:
+        print(f"[WARN] Kaggle CLI failed ({e}). Trying Python API...")
+
+    # Method 2: Python Kaggle API (fallback)
+    if not downloaded:
         try:
             from kaggle.api.kaggle_api_extended import KaggleApi
             api = KaggleApi()
             api.authenticate()
 
-            print("[1/2] Downloading training images (this may appear stuck — it's a ~9GB download)...")
-            print("      Check disk usage with: watch -n5 'du -sh data/raw/'")
+            print("[1/2] Downloading via Kaggle Python API...")
+            print("      (~9 GB — monitor with: watch -n5 'du -sh data/raw/')")
             api.dataset_download_files(
                 "andrewmvd/isic-2019",
                 path=str(raw_path),
@@ -113,21 +116,17 @@ def download_isic2019(raw_dir: str) -> None:
                 quiet=False,
             )
             print("[INFO] Download complete!")
+            downloaded = True
 
         except ImportError:
             print("[ERROR] Kaggle package not installed!")
             print("  Run: pip install kaggle")
-            print("  Then place your API key at ~/.kaggle/kaggle.json")
+            print("  Then place API key at ~/.kaggle/kaggle.json")
             sys.exit(1)
+        except Exception as e:
+            print(f"[ERROR] Download failed: {e}")
 
-    except subprocess.TimeoutExpired:
-        print("[ERROR] Download timed out after 2 hours.")
-        print("  Try downloading manually from:")
-        print("  https://www.kaggle.com/datasets/andrewmvd/isic-2019")
-        sys.exit(1)
-
-    except Exception as e:
-        print(f"[ERROR] Download failed: {e}")
+    if not downloaded:
         print("\n[FALLBACK] Manual download options:")
         print("  Option 1 — Kaggle CLI:")
         print("    kaggle datasets download -d andrewmvd/isic-2019 -p data/raw/")
