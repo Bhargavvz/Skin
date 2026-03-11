@@ -126,7 +126,7 @@ training:
     min_delta: 0.001
   
   # Time budget (seconds) — auto-stop before exceeding
-  max_training_time_seconds: 21600  # 6 hours for training phase
+  max_training_time_seconds: 19800  # 5.5 hours for training (leaves 1.5h for eval+TTA+export within 7h total)
   
   # Checkpointing
   save_best: true
@@ -206,3 +206,26 @@ evaluation:
       convnext: "stages.3"
       efficientnet: "conv_head"
       swin: "layers.3"
+
+  # Test-Time Augmentation
+  tta:
+    enabled: true
+    augmentations:
+      - "original"
+      - "hflip"
+      - "vflip"
+      - "hvflip"
+      - "rot90"
+      - "rot270"
+
+# ============================================================================
+# Export Configuration
+# ============================================================================
+export:
+  onnx:
+    opset_version: 17
+    dynamic_batch: true
+    simplify: true
+  tensorrt:
+    fp16: true
+    max_batch_size: 32

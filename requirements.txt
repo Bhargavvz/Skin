@@ -35,3 +35,11 @@ kaggle>=1.5.16
 
 # Metrics
 torchmetrics>=1.2.0
+
+# Web Demo
+gradio>=4.0.0
+
+# Export (ONNX)
+onnx>=1.14.0
+onnxruntime-gpu>=1.16.0
+onnxsim>=0.4.33

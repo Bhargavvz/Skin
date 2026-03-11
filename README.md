@@ -10,7 +10,7 @@
 
 ## 🏗️ Architecture
 
-This project uses a **SOTA ensemble model** inspired by SkinEHDLF and MedFusionNet architectures:
+**SOTA ensemble model** inspired by SkinEHDLF and MedFusionNet:
 
 ```
 Input Image (384×384)
@@ -29,7 +29,6 @@ ConvNeXt-L  EfficientNetV2-L  Swin-V2-Base
     8 Skin Lesion Classes
 ```
 
-### Backbones
 | Backbone | Params | Pretrained | Strength |
 |----------|--------|------------|----------|
 | ConvNeXt-Large | 197M | ImageNet-22K | Strong spatial features |
@@ -53,20 +52,23 @@ ConvNeXt-L  EfficientNetV2-L  Swin-V2-Base
 ## 📁 Project Structure
 
 ```
+├── app.py                           # 🌐 Gradio web demo
 ├── configs/
-│   └── config.yaml              # All hyperparameters & paths
+│   └── config.yaml                  # All hyperparameters & paths
 ├── data/
-│   └── download_data.py         # Kaggle download + data preparation
+│   └── download_data.py             # Kaggle download + data preparation
 ├── src/
-│   ├── dataset.py               # Dataset + augmentations (Albumentations)
-│   ├── models.py                # Ensemble model + Focal Loss
-│   ├── trainer.py               # H100-optimized training loop
-│   ├── evaluate.py              # Metrics, confusion matrix, ROC curves
-│   ├── gradcam.py               # Grad-CAM visualizations
-│   └── inference.py             # Production inference pipeline
+│   ├── dataset.py                   # Dataset + augmentations (Albumentations)
+│   ├── models.py                    # Ensemble model + Focal Loss
+│   ├── trainer.py                   # H100-optimized training loop
+│   ├── evaluate.py                  # Metrics, confusion matrix, ROC curves
+│   ├── tta.py                       # Test-Time Augmentation
+│   ├── gradcam.py                   # Grad-CAM visualizations
+│   ├── export.py                    # ONNX & TensorRT export
+│   └── inference.py                 # Production inference pipeline
 ├── scripts/
-│   ├── train.sh                 # One-click training launcher
-│   └── evaluate.sh              # One-click evaluation launcher
+│   ├── train.sh                     # One-click full pipeline (7 hours)
+│   └── evaluate.sh                  # One-click evaluation
 ├── requirements.txt
 └── README.md
 ```
@@ -84,50 +86,34 @@ pip install -r requirements.txt
 ### 2. Setup Kaggle API
 
 ```bash
-# Place your Kaggle API key at:
-# ~/.kaggle/kaggle.json
+# Place your Kaggle API key at ~/.kaggle/kaggle.json
 # Get it from: https://www.kaggle.com/settings → API → Create New Token
 chmod 600 ~/.kaggle/kaggle.json
 ```
 
-### 3. Download & Prepare Data
-
-```bash
-python data/download_data.py --config configs/config.yaml
-```
-
-### 4. Train (One-Click)
+### 3. Full Pipeline (One-Click — 7 hours on H100)
 
 ```bash
 bash scripts/train.sh
 ```
 
-Or manually:
-```bash
-python src/trainer.py --config configs/config.yaml
-```
+This runs the complete pipeline:
+1. **Data download & preparation** (~30 min)
+2. **Model training** (~5.5 hours, early stopping)
+3. **Standard evaluation** (metrics + confusion matrix + ROC)
+4. **TTA evaluation** (+1-2% accuracy boost)
+5. **Grad-CAM visualizations** (model interpretability)  
+6. **ONNX export** (production deployment)
 
-### 5. Evaluate
-
-```bash
-bash scripts/evaluate.sh
-```
-
-### 6. Inference
+### 4. Launch Web Demo
 
 ```bash
-# Single image
-python src/inference.py --image path/to/skin_lesion.jpg --gradcam
-
-# Batch
-python src/inference.py --image-dir path/to/images/ --output-json results.json
+python app.py --share  # Creates a public Gradio link
 ```
 
 ---
 
 ## ⚡ H100 GPU Optimizations
-
-This pipeline is specifically optimized for NVIDIA H100 (80GB HBM3):
 
 | Optimization | Setting | Speedup |
 |-------------|---------|---------|
@@ -138,15 +124,14 @@ This pipeline is specifically optimized for NVIDIA H100 (80GB HBM3):
 | **Optimized DataLoader** | 16 workers, pin_memory, persistent, prefetch=4 | I/O |
 | **cuDNN Benchmark** | `cudnn.benchmark=True` | Kernels |
 
-### 8-Hour Training Budget
+### 7-Hour Pipeline Budget
 
 ```
-Phase 1:  ~1 hour   → Data download & preprocessing
-Phase 2:  ~6 hours  → Model training (50 epochs, early stop)
-Phase 3:  ~1 hour   → Evaluation + Grad-CAM + Reports
+Phase 1:  ~30 min    → Data download & preprocessing
+Phase 2:  ~5.5 hours → Model training (50 epochs, early stop)
+Phase 3:  ~30 min    → Evaluation + TTA + Grad-CAM
+Phase 4:  ~30 min    → ONNX export + benchmarking
 ```
-
-Auto time-budget enforcement stops training before the 8h limit.
 
 ---
 
@@ -155,11 +140,11 @@ Auto time-budget enforcement stops training before the 8h limit.
 - **Focal Loss** — Handles severe class imbalance (NV:MEL ≈ 15:1)
 - **Class Weights** — Inverse frequency weighting per class
 - **Mixup + CutMix** — Advanced batch-level regularization
-- **Label Smoothing** — 0.1 smoothing for better calibration
-- **Cosine Warmup LR** — 5-epoch warmup → cosine decay to 1e-6
-- **Gradient Clipping** — Max norm 1.0 for stable training
+- **Label Smoothing** — 0.1 smoothing for calibration
+- **Cosine Warmup LR** — 5-epoch warmup → cosine decay
+- **Gradient Clipping** — Max norm 1.0 for stability
 - **Early Stopping** — Patience=7 on validation AUROC
-- **TensorBoard** — Real-time loss, accuracy, AUROC, LR curves
+- **TensorBoard** — Real-time training curves
 
 ### Data Augmentation Pipeline
 
@@ -169,31 +154,91 @@ Auto time-budget enforcement stops training before the 8h limit.
 | HorizontalFlip + VerticalFlip | Rotational invariance |
 | ShiftScaleRotate | Geometric robustness |
 | HueSaturationValue | Color variation in dermoscopy |
-| RandomBrightnessContrast | Lighting invariance |
 | CLAHE | Enhance dermoscopic structures |
 | CoarseDropout | Regularization (cutout-style) |
 | GaussianNoise | Noise robustness |
 
 ---
 
-## 📊 Evaluation Outputs
+## � Test-Time Augmentation (TTA)
 
-After training, you'll find:
+Boosts accuracy by **1-2%** by averaging predictions over 6 geometric views:
+
+| Augmentation | Description |
+|-------------|-------------|
+| Original | No modification |
+| HFlip | Horizontal flip |
+| VFlip | Vertical flip |
+| HVFlip | Both flips |
+| Rot90 | 90° rotation |
+| Rot270 | 270° rotation |
+
+```python
+from src.tta import TTAPredictor
+
+tta = TTAPredictor(model, device)
+probs = tta.predict(images)  # Averaged probabilities
+```
+
+---
+
+## 📦 Model Export
+
+### ONNX Export
+```bash
+python src/export.py --checkpoint outputs/checkpoints/best.pt --benchmark
+```
+
+### TensorRT (Optional — for max inference speed on NVIDIA GPUs)
+```bash
+python src/export.py --checkpoint outputs/checkpoints/best.pt --tensorrt
+```
+
+### ONNX Runtime Inference (no PyTorch needed)
+```python
+from src.export import ONNXPredictor
+
+predictor = ONNXPredictor("outputs/exported/skin_cancer_model.onnx")
+probs = predictor.predict(preprocessed_image)
+```
+
+---
+
+## 🌐 Web Demo (Gradio)
+
+Interactive web application with:
+- 📸 Drag & drop image upload
+- 🔍 Real-time prediction with confidence scores
+- ⚠️ Malignancy risk assessment
+- 🔄 TTA toggle for higher accuracy
+- 📊 Detailed per-class breakdown
+
+```bash
+python app.py              # Local (http://localhost:7860)
+python app.py --share      # Public link
+python app.py --port 8080  # Custom port
+```
+
+---
+
+## 📊 Evaluation Outputs
 
 ```
 outputs/
 ├── checkpoints/
-│   ├── best.pt                      # Best model (by AUROC)
-│   └── last.pt                      # Last epoch model
+│   ├── best.pt                          # Best model (by AUROC)
+│   └── last.pt                          # Last epoch
+├── exported/
+│   └── skin_cancer_model.onnx           # ONNX model
 ├── logs/
-│   ├── tensorboard/                 # TensorBoard logs
-│   └── training_log.csv             # Epoch-level metrics
+│   ├── tensorboard/                     # TensorBoard logs
+│   └── training_log.csv                 # Epoch metrics
 └── visualizations/
-    ├── confusion_matrix.png         # Raw + normalized
-    ├── roc_curves.png               # Per-class ROC curves
-    ├── training_curves.png          # Loss, accuracy, AUROC, LR
-    ├── classification_report.txt    # Per-class precision/recall/F1
-    └── gradcam/                     # Attention heatmaps per class
+    ├── confusion_matrix.png             # Raw + normalized
+    ├── roc_curves.png                   # Per-class ROC
+    ├── training_curves.png              # Loss, acc, AUROC, LR
+    ├── classification_report.txt        # Full report
+    └── gradcam/                         # Attention heatmaps
 ```
 
 ---
@@ -209,41 +254,23 @@ predictor = SkinCancerPredictor(
 )
 
 result = predictor.predict_from_path("skin_lesion.jpg")
-print(result["prediction"])        # "Melanoma"
-print(result["confidence"])        # 0.94
-print(result["is_potentially_malignant"])  # True
-print(result["malignancy_probability"])    # 0.96
+print(result["prediction"])              # "Melanoma"
+print(result["confidence"])              # 0.94
+print(result["is_potentially_malignant"])# True
+print(result["malignancy_probability"])  # 0.96
 ```
 
----
-
-## 📋 Configuration
-
-All hyperparameters are in `configs/config.yaml`. Key settings:
-
-```yaml
-model:
-  backbones: [convnext_large, efficientnetv2_l, swinv2_base]
-  fusion: attention-based
-
-training:
-  epochs: 50
-  batch_size: 128
-  optimizer: AdamW (lr=1e-4, wd=0.05)
-  scheduler: cosine_warmup (warmup=5 epochs)
-  loss: focal (gamma=2.0)
-
-gpu:
-  bf16: true
-  torch_compile: true
-  compile_mode: reduce-overhead
+CLI:
+```bash
+python src/inference.py --image lesion.jpg --gradcam
+python src/inference.py --image-dir ./images/ --output-json results.json
 ```
 
 ---
 
 ## 📜 Dataset
 
-**ISIC 2019** — International Skin Imaging Collaboration Challenge 2019
+**ISIC 2019** — International Skin Imaging Collaboration
 - **25,331** dermoscopic images
 - **8 diagnostic classes**
 - Ground truth confirmed by histopathology
@@ -259,7 +286,7 @@ This tool is for **research and educational purposes only**. It is NOT a medical
 
 ## 📄 License
 
-MIT License — See [LICENSE](LICENSE) for details.
+MIT License
 
 ## 🙏 Acknowledgments
 
