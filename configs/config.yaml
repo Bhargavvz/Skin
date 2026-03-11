@@ -1,0 +1,208 @@
+# ============================================================================
+# Skin Cancer Detection — Configuration
+# Optimized for NVIDIA H100 GPU with 8-hour training budget
+# ============================================================================
+
+project:
+  name: "SkinCancerDetection"
+  seed: 42
+  output_dir: "outputs"
+  log_dir: "outputs/logs"
+  checkpoint_dir: "outputs/checkpoints"
+  visualization_dir: "outputs/visualizations"
+
+# ============================================================================
+# Dataset Configuration
+# ============================================================================
+data:
+  dataset_name: "ISIC2019"
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+  csv_dir: "data/splits"
+  
+  # Image settings
+  image_size: 384
+  in_channels: 3
+  
+  # Data splits (stratified)
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+  
+  # DataLoader settings (optimized for H100)
+  num_workers: 16
+  pin_memory: true
+  persistent_workers: true
+  prefetch_factor: 4
+  
+  # Class names (ISIC 2019 — 8 classes)
+  classes:
+    - "MEL"    # Melanoma
+    - "NV"     # Melanocytic nevus
+    - "BCC"    # Basal cell carcinoma
+    - "AK"     # Actinic keratosis
+    - "BKL"    # Benign keratosis
+    - "DF"     # Dermatofibroma
+    - "VASC"   # Vascular lesion
+    - "SCC"    # Squamous cell carcinoma
+
+  class_full_names:
+    MEL: "Melanoma"
+    NV: "Melanocytic Nevus"
+    BCC: "Basal Cell Carcinoma"
+    AK: "Actinic Keratosis"
+    BKL: "Benign Keratosis"
+    DF: "Dermatofibroma"
+    VASC: "Vascular Lesion"
+    SCC: "Squamous Cell Carcinoma"
+
+# ============================================================================
+# Model Configuration
+# ============================================================================
+model:
+  num_classes: 8
+  pretrained: true
+  
+  # Backbone models (via timm)
+  backbones:
+    - name: "convnext_large"
+      pretrained_tag: "fb_in22k_ft_in1k_384"
+      feature_dim: 1536
+    - name: "tf_efficientnetv2_l"
+      pretrained_tag: "in21k_ft_in1k"
+      feature_dim: 1280
+    - name: "swinv2_base_window12to24_192to384"
+      pretrained_tag: "ms_in22k_ft_in1k"
+      feature_dim: 1024
+  
+  # Fusion settings
+  fusion:
+    type: "attention"  # attention | concat | average
+    hidden_dim: 512
+    dropout: 0.3
+
+# ============================================================================
+# Training Configuration (H100 Optimized)
+# ============================================================================
+training:
+  epochs: 50
+  batch_size: 128
+  gradient_accumulation_steps: 2  # effective batch = 256
+  
+  # Optimizer
+  optimizer:
+    type: "adamw"
+    lr: 1.0e-4
+    weight_decay: 0.05
+    betas: [0.9, 0.999]
+    eps: 1.0e-8
+  
+  # Learning rate schedule
+  scheduler:
+    type: "cosine_warmup"
+    warmup_epochs: 5
+    min_lr: 1.0e-6
+    warmup_start_lr: 1.0e-7
+  
+  # Regularization
+  label_smoothing: 0.1
+  mixup_alpha: 0.2
+  cutmix_alpha: 1.0
+  mixup_prob: 0.5       # probability of applying mixup vs cutmix
+  augment_prob: 1.0      # probability of applying mixup/cutmix at all
+  
+  # Loss
+  loss:
+    type: "focal"        # focal | cross_entropy
+    gamma: 2.0
+    use_class_weights: true
+  
+  # Early stopping
+  early_stopping:
+    enabled: true
+    patience: 7
+    monitor: "val_auroc"
+    mode: "max"
+    min_delta: 0.001
+  
+  # Time budget (seconds) — auto-stop before exceeding
+  max_training_time_seconds: 21600  # 6 hours for training phase
+  
+  # Checkpointing
+  save_best: true
+  save_last: true
+  save_every_n_epochs: 5
+
+# ============================================================================
+# H100 GPU Optimizations
+# ============================================================================
+gpu:
+  bf16: true
+  tf32: true
+  torch_compile: true
+  compile_mode: "reduce-overhead"  # default | reduce-overhead | max-autotune
+  cudnn_benchmark: true
+  matmul_precision: "high"  # highest | high | medium
+
+# ============================================================================
+# Augmentation Configuration
+# ============================================================================
+augmentation:
+  train:
+    random_resized_crop:
+      scale: [0.7, 1.0]
+      ratio: [0.75, 1.333]
+    horizontal_flip_p: 0.5
+    vertical_flip_p: 0.5
+    shift_scale_rotate:
+      shift_limit: 0.1
+      scale_limit: 0.15
+      rotate_limit: 30
+      p: 0.5
+    hue_saturation_value:
+      hue_shift_limit: 15
+      sat_shift_limit: 25
+      val_shift_limit: 15
+      p: 0.4
+    random_brightness_contrast:
+      brightness_limit: 0.2
+      contrast_limit: 0.2
+      p: 0.4
+    clahe:
+      clip_limit: 4.0
+      p: 0.3
+    coarse_dropout:
+      max_holes: 8
+      max_height: 32
+      max_width: 32
+      fill_value: 0
+      p: 0.3
+    gaussian_noise:
+      var_limit: [10.0, 50.0]
+      p: 0.2
+  
+  # Normalization (ImageNet statistics)
+  normalize:
+    mean: [0.485, 0.456, 0.406]
+    std: [0.229, 0.224, 0.225]
+
+# ============================================================================
+# Evaluation Configuration
+# ============================================================================
+evaluation:
+  batch_size: 256
+  metrics:
+    - "accuracy"
+    - "auroc"
+    - "f1_score"
+    - "precision"
+    - "recall"
+    - "confusion_matrix"
+  
+  gradcam:
+    enabled: true
+    num_samples: 20  # number of samples to visualize per class
+    target_layers:
+      convnext: "stages.3"
+      efficientnet: "conv_head"
+      swin: "layers.3"
