@@ -12,6 +12,7 @@ import os
 import sys
 import argparse
 import shutil
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -19,6 +20,7 @@ import numpy as np
 import pandas as pd
 import yaml
 from sklearn.model_selection import train_test_split
+from tqdm import tqdm
 
 
 def load_config(config_path: str) -> dict:
@@ -27,9 +29,26 @@ def load_config(config_path: str) -> dict:
         return yaml.safe_load(f)
 
 
+def extract_zip_with_progress(zip_path: str, extract_to: str) -> None:
+    """Extract a zip file with a tqdm progress bar."""
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        members = zf.infolist()
+        total_size = sum(m.file_size for m in members)
+        
+        desc = f"  Extracting {Path(zip_path).name}"
+        with tqdm(total=total_size, unit="B", unit_scale=True, desc=desc, dynamic_ncols=True) as pbar:
+            for member in members:
+                zf.extract(member, extract_to)
+                pbar.update(member.file_size)
+
+
 def download_isic2019(raw_dir: str) -> None:
     """
-    Download ISIC 2019 dataset from Kaggle.
+    Download ISIC 2019 dataset from Kaggle with progress bars.
+    
+    Uses Kaggle CLI (subprocess) for visible download progress,
+    and tqdm for extraction progress.
+    
     Requires ~/.kaggle/kaggle.json credentials.
     """
     raw_path = Path(raw_dir)
@@ -40,43 +59,97 @@ def download_isic2019(raw_dir: str) -> None:
         print("[INFO] ISIC 2019 images already downloaded. Skipping.")
         return
 
-    print("=" * 70)
-    print("  Downloading ISIC 2019 Dataset from Kaggle")
-    print("=" * 70)
+    # Also check for extracted images in subdirectories
+    found_images = list(raw_path.rglob("ISIC_2019_Training_Input"))
+    if found_images:
+        print(f"[INFO] Found images at {found_images[0]}. Skipping download.")
+        return
 
+    print("=" * 70)
+    print("  📥 Downloading ISIC 2019 Dataset from Kaggle")
+    print("=" * 70)
+    print("  Dataset: andrewmvd/isic-2019 (~9 GB)")
+    print("  This may take 15-30 minutes depending on connection speed.")
+    print("")
+
+    # ── Method 1: Kaggle CLI (best progress output) ──────────────────
     try:
-        from kaggle.api.kaggle_api_extended import KaggleApi
-        api = KaggleApi()
-        api.authenticate()
-
-        # ISIC 2019 Training Images
-        print("\n[1/2] Downloading training images...")
-        api.dataset_download_files(
-            "andrewmvd/isic-2019",
-            path=str(raw_path),
-            unzip=False,
+        print("[1/2] Downloading dataset via Kaggle CLI...")
+        print("─" * 50)
+        
+        result = subprocess.run(
+            [
+                sys.executable, "-m", "kaggle",
+                "datasets", "download",
+                "-d", "andrewmvd/isic-2019",
+                "-p", str(raw_path),
+                "--force",
+            ],
+            capture_output=False,  # Show output directly to terminal
+            text=True,
+            timeout=7200,  # 2 hour timeout
         )
-
-        # Unzip
-        zip_files = list(raw_path.glob("*.zip"))
-        for zf in zip_files:
-            print(f"  Extracting {zf.name}...")
-            with zipfile.ZipFile(str(zf), "r") as z:
-                z.extractall(str(raw_path))
-            os.remove(str(zf))
-
+        
+        if result.returncode != 0:
+            raise RuntimeError(f"Kaggle CLI returned exit code {result.returncode}")
+        
+        print("─" * 50)
         print("[INFO] Download complete!")
 
-    except ImportError:
-        print("[ERROR] kaggle package not installed. Run: pip install kaggle")
+    except FileNotFoundError:
+        # Kaggle CLI not found — try Python API with manual progress
+        print("[WARN] Kaggle CLI not in PATH. Trying Python API...")
+        try:
+            from kaggle.api.kaggle_api_extended import KaggleApi
+            api = KaggleApi()
+            api.authenticate()
+
+            print("[1/2] Downloading training images (this may appear stuck — it's a ~9GB download)...")
+            print("      Check disk usage with: watch -n5 'du -sh data/raw/'")
+            api.dataset_download_files(
+                "andrewmvd/isic-2019",
+                path=str(raw_path),
+                unzip=False,
+                quiet=False,
+            )
+            print("[INFO] Download complete!")
+
+        except ImportError:
+            print("[ERROR] Kaggle package not installed!")
+            print("  Run: pip install kaggle")
+            print("  Then place your API key at ~/.kaggle/kaggle.json")
+            sys.exit(1)
+
+    except subprocess.TimeoutExpired:
+        print("[ERROR] Download timed out after 2 hours.")
+        print("  Try downloading manually from:")
+        print("  https://www.kaggle.com/datasets/andrewmvd/isic-2019")
         sys.exit(1)
+
     except Exception as e:
         print(f"[ERROR] Download failed: {e}")
-        print("\n[FALLBACK] Please download manually:")
-        print("  1. Go to https://www.kaggle.com/datasets/andrewmvd/isic-2019")
-        print("  2. Download and extract to:", raw_dir)
-        print("  3. Re-run this script.")
+        print("\n[FALLBACK] Manual download options:")
+        print("  Option 1 — Kaggle CLI:")
+        print("    kaggle datasets download -d andrewmvd/isic-2019 -p data/raw/")
+        print("")
+        print("  Option 2 — Browser:")
+        print("    1. Go to https://www.kaggle.com/datasets/andrewmvd/isic-2019")
+        print("    2. Click 'Download' and extract to:", raw_dir)
+        print("    3. Re-run: python data/download_data.py --skip-download")
         sys.exit(1)
+
+    # ── Extract with progress bar ─────────────────────────────────────
+    zip_files = list(raw_path.glob("*.zip"))
+    if zip_files:
+        print(f"\n[2/2] Extracting {len(zip_files)} archive(s)...")
+        for zf in zip_files:
+            extract_zip_with_progress(str(zf), str(raw_path))
+            os.remove(str(zf))
+            print(f"  ✓ Removed archive: {zf.name}")
+    else:
+        print("[INFO] No zip files found — data may already be extracted.")
+
+    print("\n[INFO] ✅ Download & extraction complete!")
 
 
 def organize_images(raw_dir: str, processed_dir: str, classes: list) -> pd.DataFrame:
